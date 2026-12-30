@@ -15,7 +15,7 @@ Three things must exist on this machine:
 
 1. The `video-use` repo cloned somewhere stable.
 2. `ffmpeg` on `$PATH` (plus optional `yt-dlp` for online sources).
-3. An ElevenLabs API key in `.env` at the repo root (for Scribe transcription).
+3. Either local free `faster-whisper` (recommended for solo talking-head, zero API cost) **or** an ElevenLabs API key in `.env` at the repo root (for Scribe transcription).
 
 And one thing must be true about the current agent:
 
@@ -23,7 +23,7 @@ And one thing must be true about the current agent:
 
 ## Install prompt contract
 
-- Do everything yourself. Only ask the user for things you cannot generate — the ElevenLabs API key, and confirmation before `brew install`.
+- Do everything yourself. Only ask the user for things you cannot generate — the ElevenLabs API key (only if not using local `faster-whisper`), and confirmation before `brew install` / `winget install`.
 - Prefer a stable clone path like `~/Developer/video-use` (not `/tmp`, not `~/Downloads`).
 - The skill references helpers by bare name (`transcribe.py`, `render.py`). That works because SKILL.md and `helpers/` ship together — keep them as siblings when you register the skill.
 - After install, verify by running one real command against one real file. Don't declare success on file-existence checks alone.
@@ -44,15 +44,21 @@ If the repo is already there, `git pull --ff-only` and continue.
 ```bash
 # Prefer uv if available; fall back to pip.
 command -v uv >/dev/null && uv sync || pip install -e .
+
+# Optional (recommended): install free local faster-whisper backend (no API key needed)
+command -v uv >/dev/null && uv sync --extra whisper || pip install -e ".[whisper]"
 ```
 
-`pyproject.toml` lists `requests`, `librosa`, `matplotlib`, `pillow`, `numpy`. No console scripts — helpers are invoked directly as `python helpers/<name>.py`.
+`pyproject.toml` lists `requests`, `librosa`, `matplotlib`, `pillow`, `numpy`, plus optional `whisper = ["faster-whisper>=1.0.0"]`. If you have an NVIDIA GPU on Windows, set `WHISPER_MODEL=large-v3-turbo` in `.env` for best Chinese accuracy; CPU defaults to `small`. No console scripts — helpers are invoked directly as `python helpers/<name>.py`.
 
 ### 3. Install ffmpeg (+ optional yt-dlp)
 
 `ffmpeg` and `ffprobe` are hard requirements. `yt-dlp` is only needed if the user wants to pull sources from URLs. Animation engines such as HyperFrames, Remotion, and Manim are installed lazily the first time a project actually needs them.
 
 ```bash
+# Windows
+winget install Gyan.FFmpeg
+
 # macOS
 command -v ffmpeg >/dev/null || brew install ffmpeg
 command -v yt-dlp >/dev/null || brew install yt-dlp     # optional
@@ -89,9 +95,9 @@ Figure out which agent you are running under, and register once. A symlink of th
 
 If you can't tell which agent you're in, ask the user once: "which agent am I running under — Claude Code, Codex, or something else?" Then pick the right target.
 
-### 5. ElevenLabs API key
+### 5. ElevenLabs API key (optional when using local `faster-whisper`)
 
-Scribe (ElevenLabs) does all transcription. Without a key, nothing transcribes.
+Skip this step if you installed `faster-whisper` (`--backend whisper` or `TRANSCRIBE_BACKEND=auto` with `faster-whisper` present). Scribe (ElevenLabs) is optional for hosted transcription and multi-speaker diarization.
 
 1. Check existing state in this order and stop at the first hit:
 

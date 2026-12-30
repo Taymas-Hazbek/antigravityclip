@@ -1,12 +1,13 @@
-"""Batch-transcribe every video in a directory with 4 parallel workers.
+"""Batch-transcribe every video in a directory with local faster-whisper or ElevenLabs Scribe.
 
-Walks <videos_dir> for common video extensions, runs ElevenLabs Scribe on
-each, writes transcripts to <videos_dir>/edit/transcripts/<name>.json.
+Walks <videos_dir> for common video extensions, writes Scribe-compatible
+transcripts to <videos_dir>/edit/transcripts/<name>.json.
 
 Cached per-file: any source that already has a transcript is skipped.
 
 Usage:
     python helpers/transcribe_batch.py <videos_dir>
+    python helpers/transcribe_batch.py <videos_dir> --backend whisper --language zh
     python helpers/transcribe_batch.py <videos_dir> --workers 4
     python helpers/transcribe_batch.py <videos_dir> --num-speakers 2
     python helpers/transcribe_batch.py <videos_dir> --edit-dir /custom/edit
@@ -20,7 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from transcribe import load_api_key, transcribe_one, transcript_path
+from transcribe import load_api_key, resolve_backend, transcribe_one, transcript_path
 
 
 VIDEO_EXTS = {".mp4", ".MP4", ".mov", ".MOV", ".mkv", ".MKV", ".avi", ".AVI", ".m4v"}
@@ -35,7 +36,7 @@ def find_videos(videos_dir: Path) -> list[Path]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Parallel batch transcription of a videos directory")
+    ap = argparse.ArgumentParser(description="Batch transcription of a videos directory")
     ap.add_argument("videos_dir", type=Path, help="Directory containing source videos")
     ap.add_argument(
         "--edit-dir",
@@ -43,18 +44,53 @@ def main() -> None:
         default=None,
         help="Edit output directory (default: <videos_dir>/edit)",
     )
-    ap.add_argument("--workers", type=int, default=4, help="Parallel workers (default: 4)")
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Parallel workers (default: 1 for local faster-whisper, 4 for ElevenLabs).",
+    )
+    ap.add_argument(
+        "--backend",
+        choices=("auto", "whisper", "elevenlabs"),
+        default="auto",
+        help="Transcription backend. 'auto' prefers local faster-whisper when installed.",
+    )
+    ap.add_argument(
+        "--whisper-model",
+        type=str,
+        default=None,
+        help="faster-whisper model size (default: env WHISPER_MODEL or 'small').",
+    )
+    ap.add_argument(
+        "--whisper-device",
+        type=str,
+        default=None,
+        help="faster-whisper device (default: env WHISPER_DEVICE or 'auto').",
+    )
+    ap.add_argument(
+        "--whisper-compute-type",
+        type=str,
+        default=None,
+        help="faster-whisper compute_type (default: env WHISPER_COMPUTE_TYPE or 'default').",
+    )
+    ap.add_argument(
+        "--initial-prompt",
+        type=str,
+        default=None,
+        help="Optional initial prompt for faster-whisper.",
+    )
     ap.add_argument(
         "--language",
         type=str,
         default=None,
-        help="Optional ISO language code. Omit to auto-detect per file.",
+        help="Optional ISO language code (e.g., 'zh', 'en'). Omit to auto-detect per file.",
     )
     ap.add_argument(
         "--num-speakers",
         type=int,
         default=None,
-        help="Optional number of speakers. Improves diarization when known.",
+        help="Optional number of speakers (ElevenLabs Scribe diarization).",
     )
     ap.add_argument(
         "--audio-track",
@@ -84,13 +120,15 @@ def main() -> None:
         print("nothing to do")
         return
 
-    api_key = load_api_key()
+    chosen = resolve_backend(args.backend)
+    api_key = load_api_key() if chosen == "elevenlabs" else None
+    workers = args.workers if args.workers is not None else (1 if chosen == "whisper" else 4)
 
-    print(f"transcribing {len(pending)} files with {args.workers} parallel workers")
+    print(f"transcribing {len(pending)} files with {workers} worker(s) [{chosen}]")
     t0 = time.time()
 
     errors: list[tuple[Path, str]] = []
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             pool.submit(
                 transcribe_one,
@@ -101,6 +139,11 @@ def main() -> None:
                 num_speakers=args.num_speakers,
                 verbose=False,
                 audio_track=args.audio_track,
+                backend=chosen,
+                whisper_model=args.whisper_model,
+                whisper_device=args.whisper_device,
+                whisper_compute_type=args.whisper_compute_type,
+                initial_prompt=args.initial_prompt,
             ): v
             for v in pending
         }

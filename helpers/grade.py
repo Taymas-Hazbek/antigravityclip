@@ -58,6 +58,19 @@ PRESETS: dict[str, str] = {
         "curves=master='0/0 0.25/0.22 0.75/0.78 1/1'"
     ),
 
+    # Upscale, calm, masculine talking-head look (mature mentor IP).
+    # Controlled highlights, grounded shadows, -10% saturation to strip harsh
+    # phone-camera oversaturation, subtle cool-neutral shadow depth with
+    # natural skin-safe midtones.
+    "mature_mentor": (
+        "eq=contrast=1.08:brightness=-0.015:saturation=0.90,"
+        "colorbalance="
+        "rs=-0.02:gs=-0.005:bs=0.025:"
+        "rm=0.005:gm=0.0:bm=-0.005:"
+        "rh=0.015:gh=0.005:bh=-0.01,"
+        "curves=master='0/0.01 0.25/0.22 0.75/0.77 1/0.98'"
+    ),
+
     # Flat — no grade. Useful as a sentinel for "skip grading this source".
     "none": "",
 }

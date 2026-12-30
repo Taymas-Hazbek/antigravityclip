@@ -56,6 +56,104 @@ SUB_FORCE_STYLE = (
     "Alignment=2,MarginV=90"
 )
 
+
+# -------- CJK helpers & subtitle styles --------------------------------------
+
+
+def _is_cjk_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x3000 <= code <= 0x303F
+        or 0xFF00 <= code <= 0xFFEF
+    )
+
+
+def _is_cjk_ideograph(ch: str) -> bool:
+    code = ord(ch)
+    return 0x4E00 <= code <= 0x9FFF or 0x3400 <= code <= 0x4DBF
+
+
+def has_cjk_text(text: str) -> bool:
+    return any(_is_cjk_ideograph(ch) for ch in text)
+
+
+def join_tokens(tokens: list[str]) -> str:
+    """Join word/character tokens without inserting spaces adjacent to CJK chars."""
+    out = ""
+    for raw in tokens:
+        tok = raw.strip()
+        if not tok:
+            continue
+        if not out:
+            out = tok
+        elif _is_cjk_char(out[-1]) or _is_cjk_char(tok[0]):
+            out += tok
+        else:
+            out += " " + tok
+    return out
+
+
+def default_cjk_font() -> str:
+    if sys.platform == "win32":
+        return "Microsoft YaHei"
+    if sys.platform == "darwin":
+        return "PingFang SC"
+    return "Noto Sans CJK SC"
+
+
+def zh_mentor_force_style(font_name: str | None = None) -> str:
+    font = font_name or default_cjk_font()
+    return (
+        f"FontName={font},FontSize=13,Bold=1,"
+        "PrimaryColour=&H00F5F5F5,OutlineColour=&H00101010,BackColour=&H80000000,"
+        "BorderStyle=1,Outline=1.2,Shadow=1,"
+        "Alignment=2,MarginV=88,MarginL=18,MarginR=18"
+    )
+
+
+SUBTITLE_STYLES = ("bold-overlay", "zh-mentor")
+
+
+def resolve_subtitle_style(
+    style_field: str | None,
+    subtitles_path: Path | None = None,
+    font_override: str | None = None,
+) -> str:
+    """Resolve an ASS force_style string from preset name, 'auto', or raw style."""
+    chosen = style_field
+    if chosen is None or chosen == "auto":
+        is_cjk = False
+        if subtitles_path is not None and subtitles_path.exists():
+            sample = subtitles_path.read_text(encoding="utf-8", errors="ignore")
+            is_cjk = has_cjk_text(sample)
+        chosen = "zh-mentor" if is_cjk else "bold-overlay"
+
+    font_applied = False
+    if chosen == "bold-overlay":
+        base = SUB_FORCE_STYLE
+    elif chosen == "zh-mentor":
+        base = zh_mentor_force_style(font_override)
+        font_applied = bool(font_override)
+    elif "=" in chosen:
+        base = chosen
+    else:
+        print(f"warning: unknown subtitle_style '{chosen}', falling back to 'bold-overlay'")
+        base = SUB_FORCE_STYLE
+
+    if font_override and not font_applied:
+        if re.search(r"FontName=[^,]*", base):
+            base = re.sub(r"FontName=[^,]*", f"FontName={font_override}", base, count=1)
+        else:
+            base = f"FontName={font_override},{base}"
+    return base
+
+
+def _escape_ffmpeg_filter_path(path: Path) -> str:
+    return path.resolve().as_posix().replace(":", r"\:").replace("'", r"\'")
+
+
 # -------- Helpers ------------------------------------------------------------
 
 
@@ -386,7 +484,11 @@ def concat_segments(segment_paths: list[Path], out_path: Path, edit_dir: Path) -
     """Lossless concat via the concat demuxer. No re-encode."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     concat_list = edit_dir / "_concat.txt"
-    concat_list.write_text("".join(f"file '{p.resolve()}'\n" for p in segment_paths))
+    lines = []
+    for p in segment_paths:
+        escaped = p.resolve().as_posix().replace("'", r"'\''")
+        lines.append(f"file '{escaped}'\n")
+    concat_list.write_text("".join(lines), encoding="utf-8")
 
     cmd = [
         "ffmpeg", "-y",
@@ -435,16 +537,71 @@ CHUNK_MAX_WORDS = 3     # a too-short chunk may grow to this many words
 CHUNK_MIN_S = 0.35      # a cue shorter than this reads as a flash
 CHUNK_PAUSE_S = 0.3     # a gap this long between words ends the cue
 
+CJK_STRONG_PUNCT = set("。！？!?；;")
+CJK_SOFT_PUNCT = set("，,、：:…")
+CJK_STRIP_TRAILING = "，,；;：:、。."
+CJK_MAX_CHARS = 12
+CJK_SOFT_BREAK_MIN_CHARS = 5
 
-def chunk_words(words: list[dict]) -> list[list[dict]]:
+
+def _chunk_words_cjk(words: list[dict], max_chars: int = CJK_MAX_CHARS) -> list[list[dict]]:
+    """Group Chinese/mixed word-level tokens by punctuation, pauses, and char budget."""
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    current_len = 0
+
+    for i, w in enumerate(words):
+        text = w["text"].strip()
+        text_no_ws = "".join(text.split())
+        is_pure_punct = bool(text_no_ws) and all(
+            ch in CJK_STRONG_PUNCT or ch in CJK_SOFT_PUNCT for ch in text_no_ws
+        )
+        if current and not is_pure_punct and current_len + len(text_no_ws) > max_chars:
+            chunks.append(current)
+            current = []
+            current_len = 0
+
+        current.append(w)
+        if not is_pure_punct:
+            current_len += len(text_no_ws)
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        gap = (nxt["start"] - w["end"]) if nxt else 0.0
+        last_ch = text[-1]
+        if (
+            nxt is None
+            or gap >= CHUNK_PAUSE_S
+            or last_ch in CJK_STRONG_PUNCT
+            or (last_ch in CJK_SOFT_PUNCT and current_len >= CJK_SOFT_BREAK_MIN_CHARS)
+            or (not is_pure_punct and current_len >= max_chars)
+        ):
+            chunks.append(current)
+            current = []
+            current_len = 0
+    return chunks
+
+
+def chunk_words(
+    words: list[dict],
+    *,
+    mode: str = "auto",
+    max_cjk_chars: int = CJK_MAX_CHARS,
+) -> list[list[dict]]:
     """Group transcript words into caption cues.
 
-    A cue closes on trailing punctuation or on a pause before the next word.
-    Otherwise it closes at CHUNK_WORDS words, unless it would be on screen for
-    less than CHUNK_MIN_S; then it takes up to CHUNK_MAX_WORDS words. So
-    "does | is" across a pause stays split, and fast "what a" does not flash.
+    In English mode (default for non-CJK text), closes on trailing punctuation
+    or pauses before the next word, otherwise at CHUNK_WORDS words unless
+    shorter than CHUNK_MIN_S (grows up to CHUNK_MAX_WORDS).
+
+    In Chinese mode (auto-detected when CJK ideographs are present), groups
+    by Chinese punctuation, pauses >= CHUNK_PAUSE_S, and max_cjk_chars.
     """
     words = [w for w in words if (w.get("text") or "").strip()]
+    use_cjk = (mode == "zh") or (
+        mode == "auto" and any(has_cjk_text(w["text"]) for w in words)
+    )
+    if use_cjk:
+        return _chunk_words_cjk(words, max_chars=max_cjk_chars)
+
     chunks: list[list[dict]] = []
     current: list[dict] = []
     for i, w in enumerate(words):
@@ -465,15 +622,36 @@ def chunk_words(words: list[dict]) -> list[list[dict]]:
     return chunks
 
 
-def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
+def _apply_highlights(text: str, highlight_words: list[str], color: str = "#E5C07B") -> str:
+    """Wrap matched highlight keywords in single-pass SRT <font color> tags."""
+    kws = sorted({k.strip() for k in highlight_words if k and k.strip()}, key=len, reverse=True)
+    if not kws:
+        return text
+    pattern = re.compile("|".join(re.escape(k) for k in kws))
+    return pattern.sub(lambda m: f'<font color="{color}">{m.group(0)}</font>', text)
+
+
+def build_master_srt(
+    edl: dict,
+    edit_dir: Path,
+    out_path: Path,
+    *,
+    subtitle_mode: str | None = None,
+    max_cjk_chars: int | None = None,
+    highlight_words: list[str] | None = None,
+) -> None:
     """Build an output-timeline SRT from per-source transcripts.
 
-    - phrase-aware ~2-word chunks (see chunk_words)
-    - UPPERCASE text
+    - English: phrase-aware ~2-word UPPERCASE chunks (see chunk_words)
+    - Chinese: natural punctuation/pause/char-budget chunks, natural casing,
+      optional <font color> highlights from EDL `subtitle_highlights`
     - Output times computed as word.start - segment_start + segment_offset
     """
     transcripts_dir = edit_dir / "transcripts"
-    sources = edl["sources"]
+    mode = subtitle_mode or edl.get("subtitle_mode") or "auto"
+    max_chars = int(max_cjk_chars or edl.get("subtitle_max_chars") or CJK_MAX_CHARS)
+    highlights = highlight_words if highlight_words is not None else (edl.get("subtitle_highlights") or [])
+    highlight_color = str(edl.get("subtitle_highlight_color") or "#E5C07B")
 
     entries: list[tuple[float, float, str]] = []
     seg_offset = 0.0
@@ -490,21 +668,37 @@ def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
             seg_offset += seg_duration
             continue
 
-        transcript = json.loads(tr_path.read_text())
+        transcript = json.loads(tr_path.read_text(encoding="utf-8"))
         words_in_seg = _words_in_range(transcript, seg_start, seg_end)
+        seg_is_cjk = (mode == "zh") or (
+            mode == "auto" and any(has_cjk_text(w.get("text") or "") for w in words_in_seg)
+        )
 
-        for chunk in chunk_words(words_in_seg):
+        if seg_is_cjk:
+            cues = chunk_words(words_in_seg, mode="zh", max_cjk_chars=max_chars)
+        else:
+            cues = chunk_words(words_in_seg, mode="en")
+
+        for chunk in cues:
             local_start = max(seg_start, chunk[0].get("start", seg_start))
             local_end = min(seg_end, chunk[-1].get("end", seg_end))
             out_start = max(0.0, local_start - seg_start) + seg_offset
             out_end = max(0.0, local_end - seg_start) + seg_offset
             if out_end <= out_start:
                 out_end = out_start + 0.4
-            text = " ".join((w.get("text") or "").strip() for w in chunk)
-            text = re.sub(r"\s+", " ", text).strip()
-            # Strip trailing punctuation for cleaner uppercase look
-            text = text.rstrip(",;:")
-            text = text.upper()
+            if seg_is_cjk:
+                text = join_tokens([(w.get("text") or "").strip() for w in chunk])
+                text = text.rstrip(CJK_STRIP_TRAILING).strip()
+                if not text:
+                    continue
+                if highlights:
+                    text = _apply_highlights(text, highlights, highlight_color)
+            else:
+                text = " ".join((w.get("text") or "").strip() for w in chunk)
+                text = re.sub(r"\s+", " ", text).strip()
+                # Strip trailing punctuation for cleaner uppercase look
+                text = text.rstrip(",;:")
+                text = text.upper()
             entries.append((out_start, out_end, text))
 
         seg_offset += seg_duration
@@ -517,7 +711,7 @@ def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
         lines.append(f"{_srt_timestamp(a)} --> {_srt_timestamp(b)}")
         lines.append(t)
         lines.append("")
-    out_path.write_text("\n".join(lines))
+    out_path.write_text("\n".join(lines), encoding="utf-8")
     print(f"master SRT → {out_path.name} ({len(entries)} cues)")
 
 
@@ -636,6 +830,8 @@ def build_final_composite(
     subtitles_path: Path | None,
     out_path: Path,
     edit_dir: Path,
+    subtitle_style: str | None = None,
+    subtitle_font: str | None = None,
 ) -> None:
     """Final pass: base → overlays (PTS-shifted) → subtitles LAST → out.
 
@@ -674,9 +870,12 @@ def build_final_composite(
 
     # Subtitles LAST — Rule 1
     if has_subs:
-        subs_abs = str(subtitles_path.resolve()).replace(":", r"\:").replace("'", r"\'")
+        subs_abs = _escape_ffmpeg_filter_path(subtitles_path)
+        force_style = resolve_subtitle_style(
+            subtitle_style, subtitles_path, font_override=subtitle_font
+        )
         filter_parts.append(
-            f"{current}subtitles='{subs_abs}':force_style='{SUB_FORCE_STYLE}'[outv]"
+            f"{current}subtitles='{subs_abs}':force_style='{force_style}'[outv]"
         )
         out_label = "[outv]"
     else:
@@ -734,6 +933,30 @@ def main() -> None:
         help="Skip subtitles even if the EDL references one",
     )
     ap.add_argument(
+        "--subtitle-style",
+        type=str,
+        default=None,
+        help="Subtitle style preset ('auto', 'zh-mentor', 'bold-overlay') or raw ASS force_style.",
+    )
+    ap.add_argument(
+        "--subtitle-font",
+        type=str,
+        default=None,
+        help="Override subtitle font family name (e.g. 'Microsoft YaHei', 'Source Han Sans SC').",
+    )
+    ap.add_argument(
+        "--subtitle-mode",
+        choices=("auto", "zh", "en"),
+        default=None,
+        help="Subtitle chunking mode ('auto' detects CJK ideographs).",
+    )
+    ap.add_argument(
+        "--max-cjk-chars",
+        type=int,
+        default=None,
+        help=f"Maximum characters per Chinese subtitle cue (default: {CJK_MAX_CHARS}).",
+    )
+    ap.add_argument(
         "--no-loudnorm",
         action="store_true",
         help="Skip audio loudness normalization. Default is on (-14 LUFS, -1 dBTP, LRA 11).",
@@ -752,7 +975,7 @@ def main() -> None:
     if not edl_path.exists():
         sys.exit(f"edl not found: {edl_path}")
 
-    edl = json.loads(edl_path.read_text())
+    edl = json.loads(edl_path.read_text(encoding="utf-8"))
     edit_dir = edl_path.parent
     out_path = args.output.resolve()
 
@@ -776,19 +999,43 @@ def main() -> None:
     if not args.no_subtitles:
         if args.build_subtitles:
             subs_path = edit_dir / "master.srt"
-            build_master_srt(edl, edit_dir, subs_path)
+            build_master_srt(
+                edl,
+                edit_dir,
+                subs_path,
+                subtitle_mode=args.subtitle_mode,
+                max_cjk_chars=args.max_cjk_chars,
+            )
         elif edl.get("subtitles"):
             subs_path = resolve_subtitles_path(edl["subtitles"], edit_dir)
 
     # 4. Composite (overlays + subtitles LAST) → intermediate (pre-loudnorm) path
     overlays = edl.get("overlays") or []
+    sub_style = args.subtitle_style or edl.get("subtitle_style")
+    sub_font = args.subtitle_font or edl.get("subtitle_font")
     if args.no_loudnorm:
         # Composite directly to final output
-        build_final_composite(base_path, overlays, subs_path, out_path, edit_dir)
+        build_final_composite(
+            base_path,
+            overlays,
+            subs_path,
+            out_path,
+            edit_dir,
+            subtitle_style=sub_style,
+            subtitle_font=sub_font,
+        )
     else:
         # Composite to a temp file, then run loudnorm → final output
         tmp_composite = out_path.with_suffix(".prenorm.mp4")
-        build_final_composite(base_path, overlays, subs_path, tmp_composite, edit_dir)
+        build_final_composite(
+            base_path,
+            overlays,
+            subs_path,
+            tmp_composite,
+            edit_dir,
+            subtitle_style=sub_style,
+            subtitle_font=sub_font,
+        )
         print("loudness normalization → social-ready (-14 LUFS / -1 dBTP / LRA 11)")
         apply_loudnorm_two_pass(tmp_composite, out_path, preview=args.draft)
         tmp_composite.unlink(missing_ok=True)

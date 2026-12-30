@@ -35,6 +35,32 @@ def format_duration(seconds: float) -> str:
     return f"{m}m {s:04.1f}s"
 
 
+def _is_cjk_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x3000 <= code <= 0x303F
+        or 0xFF00 <= code <= 0xFFEF
+    )
+
+
+def join_tokens(tokens: list[str]) -> str:
+    """Join word/character tokens without inserting spaces adjacent to CJK chars."""
+    out = ""
+    for raw in tokens:
+        tok = raw.strip()
+        if not tok:
+            continue
+        if not out:
+            out = tok
+        elif _is_cjk_char(out[-1]) or _is_cjk_char(tok[0]):
+            out += tok
+        else:
+            out += " " + tok
+    return out
+
+
 def group_into_phrases(
     words: list[dict],
     silence_threshold: float = 0.5,
@@ -70,7 +96,7 @@ def group_into_phrases(
             current_start = None
             current_speaker = None
             return
-        text = " ".join(text_parts)
+        text = join_tokens(text_parts)
         text = text.replace(" ,", ",").replace(" .", ".").replace(" ?", "?").replace(" !", "!")
         end_time = current_words[-1].get("end", current_words[-1].get("start", current_start or 0.0))
         phrases.append({
@@ -124,7 +150,7 @@ def group_into_phrases(
 
 def pack_one_file(json_path: Path, silence_threshold: float) -> tuple[str, float, list[dict]]:
     """Return (header_name, duration, phrases) for one transcript file."""
-    data = json.loads(json_path.read_text())
+    data = json.loads(json_path.read_text(encoding="utf-8"))
     words = data.get("words", [])
     phrases = group_into_phrases(words, silence_threshold)
     if phrases:

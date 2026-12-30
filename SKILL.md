@@ -15,6 +15,31 @@ description: Edit any video by conversation. Transcribe, cut, color grade, gener
 6. **Invent freely.** If the material calls for a technique not described here — split-screen, picture-in-picture, lower-third identity cards, reaction cuts, speed ramps, freeze frames, crossfades, match cuts, L-cuts, J-cuts, speed ramps over breath, whatever — build it. The helpers are ffmpeg and PIL. They can do anything the format supports. Do not wait for permission.
 7. **Verify your own output before showing it to the user.** If you wouldn't ship it, don't present it.
 
+## Personal Profile & Defaults（Taymas · 男性成长型情感 IP）
+
+1. **默认素材目录（Windows 本地）**：`D:\AAA——Taymas\火种剪辑\素材 (自动剪辑)`
+   - 在本机 Windows 环境运行时，如用户未指定其他目录，直接从该路径读取素材；所有剪辑产物仍遵守 Hard Rule 12，输出到 `<videos_dir>/edit/`。
+   - 若运行在无法访问 `D:\` 的云端远程环境，提醒用户直接上传素材或使用同步文件夹。
+
+2. **固定账号定位与剪辑方向**
+   - **赛道**：男性情感博主类
+   - **风格**：男性成长型情感 IP（强人设 + 强观点 + 反常识 + 认知输出）
+   - **人设**：成熟男性导师
+   - **语言**：犀利、直接、有力量
+   - **选题**：男女关系、男性成长、社交能力
+   - **画面**：高级、沉稳、男性化 → 默认调色预设 `grade: "mature_mentor"`（压稳高光、扎实暗部、适度降饱和去网红廉价感、保护自然肤色）。
+   - **节奏**：快速切入观点，逐层分析。
+     - 默认结构：`反常识强钩子（0–3s 直抛暴论/痛点） → 破除错误认知 → 逐层拆解分析（1/2/3） → 犀利收束金句`
+     - 刀法：果断剪掉口癖、拖沓气口、重复句和无效长停顿（edge pad `40–90ms`）；但在**核心反问、反转点和收尾金句后保留 `0.3–0.5s` 沉稳停顿**，保持导师的掌控感与压迫感，不要剪成窒息式营销号快剪。
+   - **字幕**：默认 `subtitle_style: "zh-mentor"`（中文无衬线黑体，每行 `8–12` 字按中文意群与标点断句，去掉行尾逗号/句号但保留问号/感叹号，冷白字微描边柔阴影，`MarginV=88` 避开抖音/视频号/小红书底部约 30% UI 遮挡；可选在 EDL 配置 `subtitle_highlights` 对核心金句词做暗金 `#E5C07B` 高亮）。
+   - **目的**：建立信任，形成个人 IP（拒绝廉价花字、过度滤镜和密集吵闹音效）。
+
+3. **省 Token 规范（Token-Saving Protocol）**
+   - **跳过重复问卷**：单人口播默认直接套用上述档案（`mature_mentor` 调色、`zh-mentor` 字幕、保持源比例与帧率）；读完 `takes_packed.md` 后直接输出精炼中文剪辑方案等待确认（仍遵守 Hard Rule 11），不反复询问风格、人设或字体。
+   - **本地免费转写 + 永久缓存**：默认 `--backend auto`（本地安装 `faster-whisper` 后自动走零 API 费用的本地转写，中文口播加 `--language zh`），产物缓存在 `edit/transcripts/`，绝不重复转写。
+   - **克制看图**：`timeline_view.py` 仅在歧义切点、多条重录比选以及成片关键切点抽检（以 3–5 张关键点为主）时使用，绝不逐句扫图。
+   - **轻量化流程**：日常单人口播由主线程直接生成 `edl.json`，不默认启动多个 Remotion / Manim / Critic 子 Agent；仅在用户明确要求复杂动效或重要发布片时启用。
+
 ## Hard Rules (production correctness — non-negotiable)
 
 These are the things where deviation produces silent failures or broken output. They are not taste, they are correctness. Memorize them.
@@ -59,8 +84,8 @@ The skill lives in `video-use/`. User footage lives wherever they put it. All se
 
 First-time install lives in `install.md` (clone, deps, ffmpeg, skill registration, API key). Don't re-run it every session; on cold start just verify:
 
-- `ELEVENLABS_API_KEY` resolves — either in the environment or in `.env` at the video-use repo root. If missing, ask the user to paste one and write it to `.env` (never to the user's `<videos_dir>`).
-- `ffmpeg` + `ffprobe` on PATH.
+- Transcription backend resolves automatically (`--backend auto`): prefers local free `faster-whisper` when installed (`pip install -e ".[whisper]"` / `uv sync --extra whisper`, zero API cost), otherwise falls back to `ELEVENLABS_API_KEY` from `.env` or environment. Only ask for an ElevenLabs key if `faster-whisper` is unavailable and the user wants Scribe.
+- `ffmpeg` + `ffprobe` on PATH (`winget install Gyan.FFmpeg` on Windows).
 - Python deps installed (`uv sync` or `pip install -e .` inside the repo).
 - Node.js + npm available if the session needs HyperFrames or Remotion slots. HyperFrames currently requires Node.js 22+.
 - `yt-dlp`, HyperFrames, Remotion, Manim installed only on first use.
@@ -71,12 +96,12 @@ Helpers (`helpers/transcribe.py`, `helpers/render.py`, etc.) live alongside this
 
 ## Helpers
 
-- **`transcribe.py <video>`** — single-file Scribe call. `--num-speakers N` optional. Cached.
-- **`transcribe_batch.py <videos_dir>`** — 4-worker parallel transcription. Use for multi-take.
-- **`pack_transcripts.py --edit-dir <dir>`** — `transcripts/*.json` → `takes_packed.md` (phrase-level, break on silence ≥ 0.5s).
+- **`transcribe.py <video>`** — single-file transcription (`--backend auto|whisper|elevenlabs`, `--language zh`, `--whisper-model small|large-v3-turbo`, `--num-speakers N`). Outputs Scribe-compatible word-level JSON. Cached.
+- **`transcribe_batch.py <videos_dir>`** — batch transcription (default 1 worker for local `faster-whisper`, 4 parallel workers for ElevenLabs). Supports same backend flags.
+- **`pack_transcripts.py --edit-dir <dir>`** — `transcripts/*.json` → `takes_packed.md` (phrase-level, CJK-aware joining, break on silence ≥ 0.5s).
 - **`timeline_view.py <video> <start> <end>`** — filmstrip + waveform PNG. On-demand visual drill-down. **Not a scan tool** — use it at decision points, not constantly.
-- **`render.py <edl.json> -o <out>`** — per-segment extract → concat → overlays (PTS-shifted) → subtitles LAST. `--preview` for 720p fast. `--build-subtitles` to generate master.srt inline.
-- **`grade.py <in> -o <out>`** — ffmpeg filter chain grade. Presets + `--filter '<raw>'` for custom.
+- **`render.py <edl.json> -o <out>`** — per-segment extract → concat → overlays (PTS-shifted) → subtitles LAST. Supports `--preview`, `--build-subtitles`, `--subtitle-style auto|zh-mentor|bold-overlay`, `--subtitle-font`, `--subtitle-mode auto|zh|en`, `--max-cjk-chars`.
+- **`grade.py <in> -o <out>`** — ffmpeg filter chain grade. Presets (`mature_mentor`, `warm_cinematic`, `neutral_punch`, `subtle`, `none`) + `--filter '<raw>'` for custom.
 
 For animations, create `<edit>/animations/slot_<id>/` with `Bash` and spawn a sub-agent via the `Agent` tool.
 
@@ -171,6 +196,7 @@ Mental model is ASC CDL. Per channel: `out = (in * slope + offset) ** power`, th
 
 **Example filter chains** (`grade.py` has `--list-presets`; use them as starting points or mix your own):
 
+- **`mature_mentor`** — calm, upscale, masculine talking-head look (default for this IP): controlled highlights, grounded shadows, -10% saturation, cool-neutral shadow depth with skin-safe midtones.
 - **`warm_cinematic`** — retro/technical, subtle teal/orange split, desaturated. Shipped in a real launch video. Safe for talking heads.
 - **`neutral_punch`** — minimal corrective: contrast bump + gentle S-curve. No hue shifts.
 - **`none`** — straight copy. Default when the user hasn't asked.
@@ -185,7 +211,9 @@ Subtitles have three dimensions worth reasoning about: **chunking** (1/2/3/sente
 
 **Worked styles** — pick, adapt, or invent:
 
-**`bold-overlay`** — short-form tech launch, fast-paced social. ~2-word chunks, UPPERCASE, break on punctuation and pauses ≥ 0.3s, grow to 3 words rather than flash a cue < 0.35s (`chunk_words` in `render.py`), Helvetica 18 Bold, white-on-outline, `MarginV=35`. `render.py` ships with this as `SUB_FORCE_STYLE`.
+**`zh-mentor`** — Chinese talking-head IP (auto-selected for Chinese SRTs in `render.py`). Natural punctuation/pause chunking (max 12 chars/line), strips trailing `，` / `。` while keeping `？` / `！`, preserves mixed-case English (e.g. `IP`), platform-safe `MarginV=88`, OS-appropriate sans-serif CJK font (`Microsoft YaHei` / `PingFang SC` / `Noto Sans CJK SC`), cool-white text with subtle outline & shadow. Optional `subtitle_highlights` array in EDL wraps key punchline words in muted gold (`#E5C07B`).
+
+**`bold-overlay`** — short-form tech launch, fast-paced social. ~2-word chunks, UPPERCASE, break on punctuation and pauses ≥ 0.3s, grow to 3 words rather than flash a cue < 0.35s (`chunk_words` in `render.py`), Helvetica 18 Bold, white-on-outline, `MarginV=90` (platform safe zone). `render.py` ships with this as `SUB_FORCE_STYLE`.
 
 ```
 FontName=Helvetica,FontSize=18,Bold=1,
@@ -295,16 +323,18 @@ Match the source unless the user asked for something specific. Common targets: `
     {"source": "C0108", "start": 14.30, "end": 28.90,
      "beat": "SOLUTION", "quote": "...", "reason": "Only take without the false start."}
   ],
-  "grade": "warm_cinematic",
+  "grade": "mature_mentor",
   "overlays": [
     {"file": "edit/animations/slot_1/render.mp4", "start_in_output": 0.0, "duration": 5.0}
   ],
   "subtitles": "edit/master.srt",
+  "subtitle_style": "zh-mentor",
+  "subtitle_highlights": ["核心认知", "价值"],
   "total_duration_s": 87.4
 }
 ```
 
-`grade` is a preset name or raw ffmpeg filter. `overlays` are rendered animation clips. `subtitles` is optional and applied LAST.
+`grade` is a preset name (e.g. `mature_mentor`, `warm_cinematic`, `neutral_punch`) or raw ffmpeg filter. `overlays` are rendered animation clips. `subtitles` is optional and applied LAST; optional `subtitle_style`, `subtitle_font`, `subtitle_mode`, `subtitle_max_chars`, `subtitle_highlights`, and `subtitle_highlight_color` customize caption rendering.
 
 ## Memory — `project.md`
 
@@ -327,8 +357,8 @@ Things that consistently fail regardless of style:
 
 - **Hierarchical pre-computed codec formats** with USABILITY / tone tags / shot layers. Over-engineering. Derive from the transcript at decision time.
 - **Hand-tuned moment-scoring functions.** The LLM picks better than any heuristic you'll write.
-- **Whisper SRT / phrase-level output.** Loses sub-second gap data. Always word-level verbatim.
-- **Running Whisper locally on CPU.** Slow and it normalizes fillers. Use hosted Scribe.
+- **Whisper SRT / phrase-level output.** Loses sub-second gap data. Always use word-level timestamps (`--backend whisper` enables `word_timestamps=True` via `faster-whisper`; `--backend elevenlabs` uses verbatim Scribe).
+- **Large Whisper models on weak CPU without patience.** Default to `WHISPER_MODEL=small` on CPU, or `large-v3-turbo` on NVIDIA GPU; use hosted Scribe when multi-speaker diarization or maximum filler fidelity is needed.
 - **Burning subtitles into base before compositing overlays.** Overlays hide them. (Hard Rule 1.)
 - **Single-pass filtergraph when you have overlays.** Double re-encodes. Use per-segment extract → concat.
 - **Linear animation easing.** Looks robotic. Always cubic.
